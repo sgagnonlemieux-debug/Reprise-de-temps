@@ -74,10 +74,9 @@ try{
   groupLabels=saved.labels;
  }
 }catch(e){}
-const classNames=['101','102','120','201'];
 const key='reprise-temps-v1';
 let data={};
-let current='101';
+let current=classNames[0];
 function warn(message){
  const w=document.getElementById('warning');
  w.textContent=message;
@@ -106,7 +105,6 @@ function refreshGroups(){
  selector.value=current;
 }
 refreshGroups();
-}
 selector.onchange=()=>{
  current=selector.value;
  closeEditor();
