@@ -53,6 +53,7 @@ textarea{width:100%;height:180px;padding:8px;border-radius:6px;border:0;resize:v
 <div style="display:flex;gap:8px;flex-wrap:wrap">
 <button onclick="addGroup()">＋ Ajouter un groupe</button>
 <button onclick="renameGroup()">✏️ Renommer</button>
+ <button onclick="copyGroupLink()">📋 Copier le code d'intégration du groupe</button>
 <button onclick="deleteGroup()">🗑️ Supprimer</button>
 </div>
 <h2>Modifier les équipes</h2>
@@ -678,6 +679,43 @@ onAuthStateChanged(auth, async user => {
   console.error(error);
  }
 });
+</script>
+
+<script>
+const requestedGroup =
+ new URLSearchParams(window.location.search).get('groupe');
+
+const previousRefreshGroups = refreshGroups;
+
+let initialGroupSelected = false;
+
+refreshGroups = function() {
+ if (!initialGroupSelected &&
+     requestedGroup &&
+     classNames.includes(requestedGroup)) {
+  current = requestedGroup;
+  initialGroupSelected = true;
+ }
+ previousRefreshGroups();
+};
+
+async function copyGroupLink() {
+ const url = new URL(window.location.href);
+ url.search = '';
+ url.hash = '';
+ url.searchParams.set('groupe', current);
+
+ const code = '<iframe src="' + url.href +
+ '" width="100%" height="100%" style="border:0"></iframe>';
+
+ try {
+  await navigator.clipboard.writeText(code);
+  alert('Code du groupe ' +
+   (groupLabels[current] || current) + ' copié !');
+ } catch(e) {
+  prompt('Copie ce code dans Classroomscreen :', code);
+ }
+}
 </script>
 
 </body>
