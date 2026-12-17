@@ -288,6 +288,23 @@ const auth = getAuth(app);
 const db = getFirestore(app);
 
 const clone = value => JSON.parse(JSON.stringify(value));
+ function encodeState(state) {
+ return {
+  ids: state.ids,
+  labels: state.labels,
+  teamsJSON: JSON.stringify(state.teams),
+  revision: state.revision || 0
+ };
+}
+
+function decodeState(state) {
+ return {
+  ids: state.ids,
+  labels: state.labels,
+  teams: JSON.parse(state.teamsJSON),
+  revision: state.revision || 0
+ };
+}
 
 const localBackup = clone({
  ids: classNames,
@@ -427,12 +444,12 @@ function enqueue(mutation) {
    const result = await runTransaction(db, async tx => {
     const snap = await tx.get(target);
     const state = snap.exists()
-     ? snap.data()
+     ? decodeState(snap.data())
      : emptyState();
 
     mutation(state);
     state.revision = (state.revision || 0) + 1;
-    tx.set(target,state);
+    tx.set(target,encodeState(state));
     return state;
    });
 
@@ -627,14 +644,14 @@ onAuthStateChanged(auth, async user => {
   await runTransaction(db,async tx => {
    const snap = await tx.get(target);
    if (!snap.exists()) {
-    tx.set(target,emptyState());
+    tx.set(target,encodeState(emptyState()));
    }
   });
 
   unsubscribe = onSnapshot(target,snap => {
    if (!snap.exists()) return;
 
-   latest = snap.data();
+   latest = decodeState(snap.data());
 
    if (pending === 0 &&
        !document.body.classList.contains("editing")) {
