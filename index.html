@@ -260,5 +260,408 @@ function deleteGroup(){
  render();
 }
 </script>
+ 
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
+import {
+ getAuth, signInWithEmailAndPassword,
+ onAuthStateChanged, signOut,
+ setPersistence, browserLocalPersistence,
+ inMemoryPersistence
+} from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
+import {
+ getFirestore, doc, onSnapshot,
+ runTransaction
+} from "https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js";
+
+const firebaseConfig = {
+ apiKey: "AIzaSyB4Aw5xBQjonuJC1ammvWtx2T0LYny3Xtk",
+ authDomain: "widget-classroom-screen.firebaseapp.com",
+ projectId: "widget-classroom-screen",
+ storageBucket: "widget-classroom-screen.firebasestorage.app",
+ messagingSenderId: "561126807468",
+ appId: "1:561126807468:web:829871174f014efb858c09"
+};
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+
+const clone = value => JSON.parse(JSON.stringify(value));
+
+const localBackup = clone({
+ ids: classNames,
+ labels: groupLabels,
+ teams: data
+});
+
+let cloudRef = null;
+let unsubscribe = null;
+let revision = 0;
+let pending = 0;
+let queue = Promise.resolve();
+let ready = false;
+let latest = null;
+
+const style = document.createElement("style");
+style.textContent = `
+body.cloud-locked > header,
+body.cloud-locked > #board,
+body.cloud-locked > footer,
+body.cloud-locked > #editor {
+ display:none !important;
+}
+#cloudLogin {
+ max-width:360px;
+ margin:20px auto;
+ padding:20px;
+ background:#111827;
+ border-radius:12px;
+ text-align:center;
+}
+#cloudLogin input {
+ display:block;
+ width:100%;
+ padding:12px;
+ margin:10px 0;
+ border:0;
+ border-radius:7px;
+}
+#cloudLogin button {
+ width:100%;
+ background:#48b65b;
+ color:white;
+}
+#cloudBar {
+ display:flex;
+ align-items:center;
+ justify-content:center;
+ gap:8px;
+ flex-wrap:wrap;
+ margin-bottom:10px;
+ font-size:12px;
+}
+#cloudBar button {
+ font-size:11px;
+ padding:6px 9px;
+}
+#cloudLogin[hidden],
+#cloudBar[hidden] {
+ display:none;
+}
+`;
+document.head.appendChild(style);
+
+const login = document.createElement("form");
+login.id = "cloudLogin";
+login.innerHTML = `
+<h2>REPRISE DE TEMPS</h2>
+<p>Connexion sécurisée</p>
+<input id="cloudEmail" type="email"
+ placeholder="Adresse courriel"
+ autocomplete="username" required>
+<input id="cloudPassword" type="password"
+ placeholder="Mot de passe"
+ autocomplete="current-password" required>
+<button type="submit">Se connecter</button>
+<p id="loginMessage"></p>
+`;
+document.body.prepend(login);
+
+const bar = document.createElement("div");
+bar.id = "cloudBar";
+bar.hidden = true;
+bar.innerHTML = `
+<span id="cloudStatus">Connexion...</span>
+<button id="cloudImport">Importer les anciennes équipes</button>
+<button id="cloudLogout">Déconnexion</button>
+`;
+document.body.prepend(bar);
+document.body.classList.add("cloud-locked");
+
+const status = message => {
+ document.getElementById("cloudStatus").textContent = message;
+};
+
+function lockBoard(locked) {
+ document.body.classList.toggle("cloud-locked", locked);
+}
+
+function applyCloud(state) {
+ classNames = clone(state.ids);
+ groupLabels = clone(state.labels);
+ data = clone(state.teams);
+ revision = state.revision || 0;
+
+ if (!classNames.includes(current)) {
+  current = classNames[0];
+ }
+
+ refreshGroups();
+ render();
+}
+
+function emptyState() {
+ return {
+  ids: ["101","102","120","201"],
+  labels: {"120":"120-220"},
+  teams: {
+   "101":[[],[],[],[]],
+   "102":[[],[],[],[]],
+   "120":[[],[],[],[]],
+   "201":[[],[],[],[]]
+  },
+  revision:0
+ };
+}
+
+function enqueue(mutation) {
+ if (!ready || !cloudRef) return;
+
+ const target = cloudRef;
+ pending++;
+ status("⏳ Enregistrement...");
+
+ queue = queue.then(async () => {
+  try {
+   const result = await runTransaction(db, async tx => {
+    const snap = await tx.get(target);
+    const state = snap.exists()
+     ? snap.data()
+     : emptyState();
+
+    mutation(state);
+    state.revision = (state.revision || 0) + 1;
+    tx.set(target,state);
+    return state;
+   });
+
+   latest = result;
+  } catch(error) {
+   console.error(error);
+   warn("Enregistrement impossible. Vérifie la connexion et les minutes.");
+   status("⚠️ Erreur de synchronisation");
+  } finally {
+   pending--;
+
+   if (pending === 0 && latest) {
+    if (!document.body.classList.contains("editing")) {
+     applyCloud(latest);
+    }
+   }
+  }
+ });
+
+ return queue;
+}
+
+// Les anciennes données locales restent intactes.
+persist = function() {
+ const expected = revision;
+ const replacement = clone({
+  ids:classNames,
+  labels:groupLabels,
+  teams:data
+ });
+
+ enqueue(state => {
+  if ((state.revision || 0) !== expected) {
+   throw new Error("Modification concurrente");
+  }
+  state.ids = replacement.ids;
+  state.labels = replacement.labels;
+  state.teams = replacement.teams;
+ });
+};
+
+saveGroups = function() {
+ persist();
+ refreshGroups();
+};
+
+// Chaque clic est placé dans une file d'attente.
+change = function(t,i,amount) {
+ if (!ready) return;
+
+ const group = current;
+ const student = data[group]?.[t]?.[i];
+ if (!student) return;
+
+ const name = student.name;
+
+ student.minutes = Math.max(0,student.minutes + amount);
+ render();
+
+ enqueue(state => {
+  const found = state.teams[group]
+   ?.flat()
+   .find(s => s.name === name);
+
+  if (!found) {
+   throw new Error("Élève introuvable");
+  }
+
+  found.minutes = Math.max(0,found.minutes + amount);
+ });
+};
+
+resetMinutes = function() {
+ if (!ready) return;
+
+ const group = current;
+
+ if (!confirm(
+  "Remettre toutes les minutes de ce groupe à zéro ?"
+ )) return;
+
+ data[group].flat().forEach(s => s.minutes = 0);
+ render();
+
+ enqueue(state => {
+  state.teams[group]?.flat().forEach(s => s.minutes = 0);
+ });
+};
+
+// Évite de modifier les équipes pendant une sauvegarde.
+const originalOpenEditor = openEditor;
+
+openEditor = function() {
+ if (!ready || pending > 0) {
+  alert("Attends la fin de la synchronisation.");
+  return;
+ }
+ originalOpenEditor();
+};
+
+const originalCloseEditor = closeEditor;
+
+closeEditor = function() {
+ originalCloseEditor();
+
+ if (pending === 0 && latest && ready) {
+  applyCloud(latest);
+ }
+};
+
+document.getElementById("cloudImport").onclick = async () => {
+ if (!ready || pending > 0) return;
+
+ if (!confirm(
+  "Importer les anciennes équipes locales ? " +
+  "Cette opération remplace les données de test."
+ )) return;
+
+ const expected = revision;
+
+ await enqueue(state => {
+  if ((state.revision || 0) !== expected) {
+   throw new Error("Modification concurrente");
+  }
+  state.ids = clone(localBackup.ids);
+  state.labels = clone(localBackup.labels);
+  state.teams = clone(localBackup.teams);
+ });
+};
+
+document.getElementById("cloudLogout").onclick = async () => {
+ if (pending > 0) {
+  alert("Attends la fin de la synchronisation.");
+  return;
+ }
+ await signOut(auth);
+};
+
+login.onsubmit = async event => {
+ event.preventDefault();
+
+ const message = document.getElementById("loginMessage");
+ message.textContent = "Connexion en cours...";
+
+ try {
+  await signInWithEmailAndPassword(
+   auth,
+   document.getElementById("cloudEmail").value.trim(),
+   document.getElementById("cloudPassword").value
+  );
+
+  document.getElementById("cloudPassword").value = "";
+  message.textContent = "";
+ } catch(error) {
+  message.textContent =
+   "Connexion impossible. Vérifie tes identifiants.";
+  console.error(error);
+ }
+};
+
+try {
+ await setPersistence(auth,browserLocalPersistence);
+} catch(error) {
+ await setPersistence(auth,inMemoryPersistence);
+}
+
+onAuthStateChanged(auth, async user => {
+ if (unsubscribe) unsubscribe();
+
+ ready = false;
+ latest = null;
+ cloudRef = null;
+ lockBoard(true);
+
+ if (!user) {
+  login.hidden = false;
+  bar.hidden = true;
+  return;
+ }
+
+ login.hidden = true;
+ bar.hidden = false;
+ status("⏳ Chargement...");
+
+ cloudRef = doc(
+  db,"users",user.uid,"widgets","reprise-temps"
+ );
+
+ const target = cloudRef;
+
+ try {
+  await runTransaction(db,async tx => {
+   const snap = await tx.get(target);
+   if (!snap.exists()) {
+    tx.set(target,emptyState());
+   }
+  });
+
+  unsubscribe = onSnapshot(target,snap => {
+   if (!snap.exists()) return;
+
+   latest = snap.data();
+
+   if (pending === 0 &&
+       !document.body.classList.contains("editing")) {
+    applyCloud(latest);
+   }
+
+   ready = true;
+   lockBoard(false);
+
+   status(
+    pending > 0
+     ? "⏳ Enregistrement..."
+     : snap.metadata.fromCache
+      ? "⚠️ Hors ligne"
+      : "☁️ Synchronisé"
+   );
+  },error => {
+   status("⚠️ Connexion Firebase impossible");
+   console.error(error);
+  });
+
+ } catch(error) {
+  status("⚠️ Chargement impossible");
+  console.error(error);
+ }
+});
+</script>
+
 </body>
 </html>
